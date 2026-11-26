@@ -2,7 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
 	import { fly, fade } from 'svelte/transition';
-	import { signInWithEmail, initiateGoogleOAuth, checkOnboardingStatus, refreshSession, useSession } from '$lib/auth-client';
+	import { signInWithEmail, signInWithMIOSA, initiateGoogleOAuth, checkOnboardingStatus, refreshSession, useSession } from '$lib/auth-client';
 	import { AuthLayout, FormInput, PasswordInput } from '$lib/components/auth';
 	import { onMount } from 'svelte';
 	import { initCSRF } from '$lib/api/base';
@@ -106,6 +106,44 @@
 	function handleGoogleSignIn() {
 		initiateGoogleOAuth(undefined, redirectTo);
 	}
+
+	// Sign in with MIOSA: show the code, open MIOSA's page where the person approves it
+	// and picks the workspace, and wait for the approval (MIO-1105).
+	let miosaCode = $state<{ userCode: string; verificationUrl: string } | null>(null);
+	let miosaWaiting = $state(false);
+	let miosaAbort: AbortController | null = null;
+
+	async function handleMIOSASignIn() {
+		error = '';
+		miosaWaiting = true;
+		miosaAbort = new AbortController();
+
+		const result = await signInWithMIOSA(
+			(code) => {
+				miosaCode = code;
+				window.open(code.verificationUrl, '_blank', 'noopener');
+			},
+			{ signal: miosaAbort.signal }
+		);
+
+		miosaWaiting = false;
+		miosaCode = null;
+
+		if (result.error) {
+			if (result.error.message !== 'Sign-in cancelled') error = result.error.message;
+			return;
+		}
+
+		await refreshSession();
+		const onboardingStatus = await checkOnboardingStatus();
+		if (redirectTo) goto(redirectTo);
+		else if (onboardingStatus.needsOnboarding) goto('/onboarding');
+		else goto('/window');
+	}
+
+	function cancelMIOSASignIn() {
+		miosaAbort?.abort();
+	}
 </script>
 
 <AuthLayout>
@@ -158,6 +196,31 @@
 				<p class="auth-subtitle">Welcome back to BusinessOS</p>
 			{/if}
 		</div>
+
+		<!-- MIOSA account -->
+		{#if miosaWaiting}
+			<div class="auth-miosa-wait" role="status" aria-live="polite">
+				{#if miosaCode}
+					<p class="auth-miosa-hint">Approve this code on MIOSA, then come back here.</p>
+					<p class="auth-miosa-code">{miosaCode.userCode}</p>
+					<a class="auth-miosa-link" href={miosaCode.verificationUrl} target="_blank" rel="noopener">
+						Open MIOSA
+					</a>
+				{:else}
+					<p class="auth-miosa-hint">Asking MIOSA for a sign-in code...</p>
+				{/if}
+				<button type="button" class="auth-miosa-cancel" onclick={cancelMIOSASignIn}>Cancel</button>
+			</div>
+		{:else}
+			<button
+				type="button"
+				onclick={handleMIOSASignIn}
+				class="auth-google-btn auth-miosa-btn"
+				aria-label="Sign in with your MIOSA account"
+			>
+				Sign in with MIOSA
+			</button>
+		{/if}
 
 		<!-- Google OAuth -->
 		<button
@@ -384,6 +447,50 @@
 	.auth-remembered-switch:hover {
 		color: var(--dt, #1a1a1a);
 		text-decoration: underline;
+	}
+
+	/* ---- MIOSA account ---- */
+	.auth-miosa-btn {
+		margin-bottom: 0.75rem;
+	}
+
+	.auth-miosa-wait {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 0.5rem;
+		padding: 1rem;
+		margin-bottom: 0.75rem;
+		border: 1px solid rgba(0, 0, 0, 0.12);
+		border-radius: 8px;
+		text-align: center;
+	}
+
+	.auth-miosa-hint {
+		margin: 0;
+		font-size: 0.875rem;
+		color: var(--dt2, #555);
+	}
+
+	.auth-miosa-code {
+		margin: 0;
+		font: 600 1.5rem/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+		letter-spacing: 0.08em;
+		color: var(--dt, #1a1a1a);
+	}
+
+	.auth-miosa-link {
+		font-size: 0.875rem;
+		color: var(--dt, #1a1a1a);
+		text-decoration: underline;
+	}
+
+	.auth-miosa-cancel {
+		background: none;
+		border: none;
+		font-size: 0.8125rem;
+		color: var(--dt3, #777);
+		cursor: pointer;
 	}
 
 	/* ---- Google button ---- */

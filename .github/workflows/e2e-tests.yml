@@ -17,7 +17,8 @@ on:
 jobs:
   test:
     timeout-minutes: 60
-    runs-on: ubuntu-latest
+    # GitHub-hosted runners are billing-blocked for Miosa-osa; jobs run on MIOSA self-hosted sandboxes (see the self-hosted CI runbook).
+    runs-on: [self-hosted, miosa-ci, businessos-5, large]
 
     services:
       postgres:

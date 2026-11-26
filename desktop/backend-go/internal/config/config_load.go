@@ -32,6 +32,9 @@ func Load() (*Config, error) {
 	// Set defaults
 	viper.SetDefault("ENVIRONMENT", "development")
 	viper.SetDefault("SERVER_PORT", "8001")
+	// Empty means "choose by mode": loopback for local/desktop, every interface
+	// in production and cloud. See Config.ListenHost.
+	viper.SetDefault("SERVER_HOST", "")
 	viper.SetDefault("BASE_URL", "http://localhost:8001")
 	viper.SetDefault("DATABASE_URL", "postgres://CHANGE_ME:CHANGE_ME@localhost:5432/business_os")
 	viper.SetDefault("DATABASE_REQUIRED", true)
@@ -346,6 +349,9 @@ func applyDotenvOverrides(cfg *Config, vars map[string]string) {
 	}
 	if v := strings.TrimSpace(vars["SERVER_PORT"]); v != "" {
 		cfg.ServerPort = v
+	}
+	if v := strings.TrimSpace(vars["SERVER_HOST"]); v != "" {
+		cfg.ServerHost = v
 	}
 	if v := strings.TrimSpace(vars["DATABASE_URL"]); v != "" {
 		cfg.DatabaseURL = v

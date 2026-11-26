@@ -2,8 +2,8 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -49,7 +49,7 @@ func main() {
 		go func() {
 			slog.Info("server: starting in degraded mode", "port", app.cfg.ServerPort)
 			srv := &http.Server{
-				Addr:              ":" + app.cfg.ServerPort,
+				Addr:              net.JoinHostPort(app.cfg.ListenHost(), app.cfg.ServerPort),
 				Handler:           app.router,
 				ReadHeaderTimeout: 10 * time.Second,
 			}
@@ -71,7 +71,7 @@ func main() {
 
 	// Full-mode: start HTTP server with graceful shutdown.
 	srv := &http.Server{
-		Addr:              fmt.Sprintf(":%s", app.cfg.ServerPort),
+		Addr:              net.JoinHostPort(app.cfg.ListenHost(), app.cfg.ServerPort),
 		Handler:           app.router,
 		ReadHeaderTimeout: 10 * time.Second,
 		MaxHeaderBytes:    1 << 20, // 1 MB

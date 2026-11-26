@@ -48,6 +48,13 @@ func (h *Handlers) registerAuthRoutes(api *gin.RouterGroup, auth gin.HandlerFunc
 		authRoutes.GET("/linear", strictRateLimit, oauthHandler.InitiateLinearOAuth)
 		authRoutes.GET("/linear/callback", strictRateLimit, oauthHandler.HandleLinearCallback)
 
+		// Sign in with MIOSA (public): a device-code sign-in that ends in a Business OS session
+		// and the person's MIOSA connection (MIO-1105).
+		miosaAuthHandler := NewMIOSAAuthHandler(h.pool, h.cfg)
+		authRoutes.POST("/miosa/start", strictRateLimit, miosaAuthHandler.Start)
+		authRoutes.POST("/miosa/poll", miosaAuthHandler.Poll)
+		authRoutes.GET("/miosa/connection", auth, miosaAuthHandler.Connection)
+
 		// Session management (public)
 		authRoutes.GET("/session", googleAuthHandler.GetCurrentSession)
 		authRoutes.GET("/get-session", googleAuthHandler.GetCurrentSession) // Alias for better-auth compatibility

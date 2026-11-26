@@ -25,7 +25,8 @@ on:
 jobs:
   gitleaks:
     name: Secret Detection
-    runs-on: ubuntu-latest
+    # GitHub-hosted runners are billing-blocked for Miosa-osa; jobs run on MIOSA self-hosted sandboxes (see the self-hosted CI runbook).
+    runs-on: [self-hosted, miosa-ci, businessos-5, small]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -50,7 +51,7 @@ jobs:
 
   dependency-audit:
     name: Dependency Security Audit
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, miosa-ci, businessos-5, medium]
 
     steps:
       - name: Checkout code
@@ -141,7 +142,7 @@ jobs:
 
   snyk-scan:
     name: Snyk Security Scan
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, miosa-ci, businessos-5, small]
     # Note: This job runs always but steps will skip if SNYK_TOKEN is not set
     # Secrets cannot be used in job-level if conditions (GitHub Actions limitation)
 
@@ -169,7 +170,7 @@ jobs:
 
   security-summary:
     name: Security Summary
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, miosa-ci, businessos-5, small]
     needs: [gitleaks, dependency-audit]
     if: always()
 

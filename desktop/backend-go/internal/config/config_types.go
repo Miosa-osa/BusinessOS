@@ -23,6 +23,7 @@ type Config struct {
 
 	// Server
 	ServerPort string `mapstructure:"SERVER_PORT"`
+	ServerHost string `mapstructure:"SERVER_HOST"`
 	BaseURL    string `mapstructure:"BASE_URL"`
 
 	// JWT Auth (kept for compatibility, Better Auth handles auth)

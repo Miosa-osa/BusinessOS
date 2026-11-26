@@ -231,6 +231,77 @@ export async function signUpWithEmail(
   }
 }
 
+// Sign in with MIOSA (MIO-1105): MIOSA's install sign-in. The backend asks MIOSA for a
+// code, `onCode` shows it and opens MIOSA's page where the person approves it and picks
+// the workspace, and polling ends with a Business OS session for their MIOSA account.
+export interface MIOSASignInCode {
+  userCode: string;
+  verificationUrl: string;
+}
+
+export async function signInWithMIOSA(
+  onCode: (code: MIOSASignInCode) => void,
+  options: { serverUrl?: string; signal?: AbortSignal } = {},
+) {
+  const baseUrl = getAuthBase(options.serverUrl);
+
+  try {
+    const startHeaders = await addCSRFHeaders({ "Content-Type": "application/json" });
+    const startRes = await fetch(`${baseUrl}/api/auth/miosa/start`, {
+      method: "POST",
+      headers: startHeaders,
+      credentials: "include",
+      body: "{}",
+      signal: options.signal,
+    });
+    const started = await startRes.json();
+    if (!startRes.ok) {
+      return { error: { message: started.error || "MIOSA sign-in could not start" } };
+    }
+
+    onCode({
+      userCode: started.user_code,
+      verificationUrl: started.verification_uri_complete || started.verification_uri,
+    });
+
+    const intervalMs = Math.max(Number(started.interval) || 1, 1) * 1000;
+    const deadline = Date.now() + (Number(started.expires_in) || 600) * 1000;
+
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, intervalMs));
+      if (options.signal?.aborted) return { error: { message: "Sign-in cancelled" } };
+
+      const pollHeaders = await addCSRFHeaders({ "Content-Type": "application/json" });
+      const pollRes = await fetch(`${baseUrl}/api/auth/miosa/poll`, {
+        method: "POST",
+        headers: pollHeaders,
+        credentials: "include",
+        body: JSON.stringify({ connect_id: started.connect_id }),
+        signal: options.signal,
+      });
+      if (pollRes.status === 202) continue;
+
+      const data = await pollRes.json();
+      if (!pollRes.ok) {
+        const message =
+          data.error === "access_denied"
+            ? "The sign-in was denied on MIOSA"
+            : data.error === "expired"
+              ? "The sign-in code expired; start again"
+              : data.error || "MIOSA sign-in failed";
+        return { error: { message } };
+      }
+
+      clearLoggedOut();
+      return { data };
+    }
+
+    return { error: { message: "The sign-in code expired; start again" } };
+  } catch (err) {
+    return { error: { message: (err as Error).message || "Network error" } };
+  }
+}
+
 // Email/Password Sign In
 export async function signInWithEmail(
   email: string,

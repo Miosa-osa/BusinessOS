@@ -2,6 +2,8 @@ package handlers
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -29,6 +32,15 @@ type OptimalProxy struct {
 	defaultTarget *url.URL // global fallback (OPTIMAL_ENGINE_URL), optional
 	pool          *pgxpool.Pool
 	rp            *httputil.ReverseProxy
+	client        *http.Client
+	verdicts      sync.Map // cache of key-scope verdicts, keyed by a hash of engine URL + key
+}
+
+const keyVerdictTTL = 10 * time.Minute
+
+type keyVerdict struct {
+	allowed   bool
+	checkedAt time.Time
 }
 
 type proxyTargetKey struct{}
@@ -57,7 +69,11 @@ func NewOptimalProxy(engineURL string, pool *pgxpool.Pool) (*OptimalProxy, error
 		return nil, errors.New("optimal proxy: needs an engine URL or a DB pool")
 	}
 
-	p := &OptimalProxy{defaultTarget: def, pool: pool}
+	p := &OptimalProxy{
+		defaultTarget: def,
+		pool:          pool,
+		client:        &http.Client{Timeout: 3 * time.Second},
+	}
 	p.rp = &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			target := def
@@ -205,6 +221,130 @@ func isWorkspaceScopedOptimalPath(path string) bool {
 	}
 }
 
+// upstreamOptimalPath mirrors the rewrite in NewOptimalProxy, so the allowlist
+// judges the path the Engine will actually receive rather than the BusinessOS
+// compatibility path.
+func upstreamOptimalPath(path string) string {
+	if i := strings.Index(path, "/optimal/"); i >= 0 {
+		return "/api" + path[i+len("/optimal"):]
+	}
+	if strings.HasSuffix(path, "/optimal") {
+		return "/api"
+	}
+	return path
+}
+
+// publicOptimalPrefixes are the Engine paths BusinessOS exposes to its own
+// users through /api/optimal/*. The proxy holds a workspace key, so anything
+// not listed here is refused before it reaches the Engine.
+//
+// Operator surfaces stay closed on purpose: key management, backups and
+// offsite restore, authority grants and policy, app-data schema and data keys,
+// maintenance, analyses and the job queue, sync peers, topology, and the
+// workspace bundle/move routes.
+var publicOptimalPrefixes = []string{
+	"/api/memory/",
+	"/api/recall/",
+	"/api/wiki/",
+	"/api/graph/",
+	"/api/loops/",
+}
+
+// isPublicOptimalPath reports whether a method and upstream path may pass
+// through the proxy. It is an allowlist: a new Engine route is not exposed
+// until it is added here deliberately.
+func isPublicOptimalPath(method, path string) bool {
+	switch path {
+	case "/api/health", "/api/status", "/api/version",
+		"/api/search", "/api/grep", "/api/graph",
+		"/api/rag", "/api/rag/stream",
+		"/api/wiki", "/api/memory", "/api/assemble",
+		"/api/boot", "/api/brief", "/api/loops":
+		return true
+
+	case "/api/workspaces":
+		// Listing and creating a workspace is safe; the bundle, move, share and
+		// config routes under it are operator surfaces and stay closed.
+		return method == http.MethodGet || method == http.MethodPost
+	}
+
+	for _, prefix := range publicOptimalPrefixes {
+		if strings.HasPrefix(path, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// keyMayUseProxy refuses a workspace engine whose key carries the admin or "*"
+// scope. The allowlist already keeps operator routes out; this closes the case
+// where an admin key would make any future allowlist mistake expensive.
+//
+// The Engine reports the caller's own scopes at GET /api/auth/whoami. An Engine
+// that predates that route answers 404, and the check then allows the request:
+// the allowlist remains the control, and a missing introspection route is not a
+// reason to break a working workspace. The key itself is never logged; the
+// cache is keyed by a hash of the engine URL and the key.
+func (p *OptimalProxy) keyMayUseProxy(ctx context.Context, target *proxyTarget) bool {
+	if target == nil || strings.TrimSpace(target.apiKey) == "" {
+		return true
+	}
+
+	sum := sha256.Sum256([]byte(target.url.String() + "\x00" + target.apiKey))
+	cacheKey := hex.EncodeToString(sum[:])
+
+	if cached, ok := p.verdicts.Load(cacheKey); ok {
+		if verdict, ok := cached.(keyVerdict); ok && time.Since(verdict.checkedAt) < keyVerdictTTL {
+			return verdict.allowed
+		}
+	}
+
+	allowed := p.probeKeyScopes(ctx, target)
+	p.verdicts.Store(cacheKey, keyVerdict{allowed: allowed, checkedAt: time.Now()})
+	return allowed
+}
+
+func (p *OptimalProxy) probeKeyScopes(ctx context.Context, target *proxyTarget) bool {
+	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	endpoint := strings.TrimRight(target.url.String(), "/") + "/api/auth/whoami"
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return true
+	}
+	req.Header.Set("Authorization", "Bearer "+target.apiKey)
+
+	resp, err := p.client.Do(req)
+	if err != nil {
+		slog.Warn("optimal proxy: key introspection failed; allowing the request", "error", err)
+		return true
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		// 404 on an older Engine is expected; any other status is worth a line.
+		if resp.StatusCode != http.StatusNotFound {
+			slog.Warn("optimal proxy: key introspection refused", "status", resp.StatusCode)
+		}
+		return true
+	}
+
+	var body struct {
+		Scopes []string `json:"scopes"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<10)).Decode(&body); err != nil {
+		return true
+	}
+
+	for _, scope := range body.Scopes {
+		if scope == "admin" || scope == "*" {
+			return false
+		}
+	}
+	return true
+}
+
 // RegisterOptimalProxyRoutes mounts the catch-all proxy at /api/optimal/*path.
 func RegisterOptimalProxyRoutes(api *gin.RouterGroup, p *OptimalProxy) {
 	api.Any("/optimal/*path", p.Forward)
@@ -213,6 +353,16 @@ func RegisterOptimalProxyRoutes(api *gin.RouterGroup, p *OptimalProxy) {
 // Forward resolves the per-workspace engine (falling back to the global one),
 // then reverse-proxies the request.
 func (p *OptimalProxy) Forward(c *gin.Context) {
+	upstream := upstreamOptimalPath(c.Request.URL.Path)
+	if !isPublicOptimalPath(c.Request.Method, upstream) {
+		c.JSON(http.StatusForbidden, gin.H{
+			"error": "optimal route not exposed",
+			"path":  upstream,
+			"hint":  "only the public Engine routes are proxied; operator routes are not reachable through BusinessOS",
+		})
+		return
+	}
+
 	wsID := strings.TrimSpace(c.GetHeader("X-Workspace-ID"))
 	if user := middleware.GetCurrentUser(c); user != nil && wsID != "" && !p.currentUserCanAccessWorkspace(c.Request.Context(), user.ID, wsID) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Not a member of this workspace"})
@@ -224,6 +374,14 @@ func (p *OptimalProxy) Forward(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{
 			"error": "no Optimal Engine configured for this workspace",
 			"hint":  "connect one in Settings > Optimal Engine",
+		})
+		return
+	}
+
+	if target != nil && !p.keyMayUseProxy(c.Request.Context(), target) {
+		c.JSON(http.StatusForbidden, gin.H{
+			"error": "the configured Optimal Engine key is not workspace-scoped",
+			"hint":  "connect the workspace with a key scoped to that workspace and ordinary read/write operations",
 		})
 		return
 	}

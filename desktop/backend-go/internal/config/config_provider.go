@@ -1,6 +1,9 @@
 package config
 
-import "log/slog"
+import (
+	"log/slog"
+	"strings"
+)
 
 // GetActiveProvider returns the currently configured AI provider.
 // Falls back to "ollama_local" when the configured provider lacks credentials
@@ -86,6 +89,23 @@ func (c *Config) UseGroq() bool {
 // UseOllamaLocal returns true if local Ollama should be used.
 func (c *Config) UseOllamaLocal() bool {
 	return c.GetActiveProvider() == "ollama_local"
+}
+
+// ListenHost is the address the HTTP server binds to.
+//
+// Local and desktop modes bind loopback. The Optimal Engine proxy is
+// unauthenticated in those modes, so listening on every interface would expose
+// the whole proxied Engine API to the LAN. Production and cloud deployments
+// keep the previous behaviour and bind every interface.
+// SERVER_HOST overrides either choice explicitly.
+func (c *Config) ListenHost() string {
+	if host := strings.TrimSpace(c.ServerHost); host != "" {
+		return host
+	}
+	if c.IsProduction() || c.IsCloudDeployment() {
+		return "0.0.0.0"
+	}
+	return "127.0.0.1"
 }
 
 // IsProduction returns true if running in production environment.

@@ -22,7 +22,8 @@ on:
 jobs:
   security-tests:
     name: Run Security Test Suite
-    runs-on: ubuntu-latest
+    # GitHub-hosted runners are billing-blocked for Miosa-osa; jobs run on MIOSA self-hosted sandboxes (see the self-hosted CI runbook).
+    runs-on: [self-hosted, miosa-ci, businessos-5, medium]
     timeout-minutes: 15
 
     steps:
@@ -83,7 +84,7 @@ jobs:
 
   gosec:
     name: GoSec Static Analysis
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, miosa-ci, businessos-5, medium]
     timeout-minutes: 10
     continue-on-error: true  # Don't block workflow on gosec issues
     permissions:
@@ -131,7 +132,7 @@ jobs:
 
   nancy:
     name: Nancy Dependency Vulnerability Scan
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, miosa-ci, businessos-5, small]
     timeout-minutes: 10
     continue-on-error: true  # Don't block workflow on nancy issues
 
@@ -196,7 +197,7 @@ jobs:
 
   security-summary:
     name: Security Test Summary
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, miosa-ci, businessos-5, small]
     needs: [security-tests, gosec, nancy]
     if: always()
 

@@ -30,7 +30,8 @@ on:
 jobs:
   schema-check:
     name: schema.sql builds clean + idempotent
-    runs-on: ubuntu-latest
+    # GitHub-hosted runners are billing-blocked for Miosa-osa; jobs run on MIOSA self-hosted sandboxes (see the self-hosted CI runbook).
+    runs-on: [self-hosted, miosa-ci, businessos-5, medium]
 
     services:
       postgres:
